@@ -870,7 +870,8 @@ export default function App({ signInOutcome, signInPending }: Props) {
             <p>
               A game for pollinations quest{' '}
               <a href="https://github.com/pollinations/pollinations/issues/23939">#23939: A game the AI judges</a>. Built by{' '}
-              <a href="https://github.com/GekkeTovie">GekkeTovie</a>. MIT licence.
+              <a href="https://github.com/GekkeTovie" target="_blank" rel="noopener noreferrer">GekkeTovie</a> ·{' '}
+              <a href="https://tovie.it.com" target="_blank" rel="noopener noreferrer">tovie.it.com</a>. MIT licence.
             </p>
           </div>
         </div>
