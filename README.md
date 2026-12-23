@@ -9,7 +9,7 @@ Bramble's Parlour is a browser-only parlour game built for Pollinations quest [#
 - **Play:** https://brambles-parlour.vercel.app
 - **Source:** https://github.com/GekkeTovie/brambles-parlour
 - **Quest:** https://github.com/pollinations/pollinations/issues/23939
-- Built by [GekkeTovie](https://github.com/GekkeTovie). MIT licence.
+- Built by [GekkeTovie](https://github.com/GekkeTovie) · [tovie.it.com](https://tovie.it.com). MIT licence.
 
 ![Bramble's Parlour landing page](docs/screenshots/desktop.jpg)
 
@@ -162,4 +162,4 @@ If you find a mark that looks wrong, open an issue with the trial, your entry an
 
 ## Licence
 
-MIT © 2026 GekkeTovie. The Cast, prompts and trial deck are original to this project. Pollinations is the only backend and is used under its own terms.
+MIT © 2026 [GekkeTovie](https://github.com/GekkeTovie) · [tovie.it.com](https://tovie.it.com). The Cast, prompts and trial deck are original to this project. Pollinations is the only backend and is used under its own terms.
