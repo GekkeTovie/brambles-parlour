@@ -17,6 +17,10 @@
  *  2. Signed-out visitor: a hand-written specimen loads with zero network calls; handing work in
  *     opens the sign-in gate with the draft saved; Sign in starts the Pollinations OAuth code flow
  *     (PKCE S256, scope profile usage, models text, budget 3, expiry 7) and sends no chat request.
+ *  2b. Sign-in redirect keeps the work: a signed-out Doodle with a caption and the trial is saved
+ *     before the redirect, comes back on the slate and in the caption field after the OAuth
+ *     callback (stubbed token exchange), can be handed in without redrawing, and the saved draft
+ *     is cleaned up after the successful hand-in.
  *  3. Mobile (390x844): signed-out landing + gate, and signed-in stubbed play, no horizontal
  *     overflow, main tap targets at least 36px, zero console errors.
  *  4. Anonymous probe: a fresh anonymous chat call from the browser answers 401, so live marking
@@ -177,6 +181,53 @@ async function stubAuthorize(context, captured) {
   });
 }
 
+/** Stub the whole sign-in round trip: authorize page, token exchange and userinfo. */
+async function stubSignIn(context, captured, exchange) {
+  await context.route('https://enter.pollinations.ai/**', async (route) => {
+    const request = route.request();
+    const url = request.url();
+    if (url.includes('/authorize')) {
+      captured.push(url);
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body><h1>Pollinations authorize (stub)</h1></body></html>' });
+      return;
+    }
+    if (url.includes('/api/oauth/token')) {
+      const body = request.postData() ?? '';
+      exchange.hasCode = body.includes('code=e2e-code');
+      exchange.hasVerifier = /code_verifier=[A-Za-z0-9_-]{43,}/.test(body);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ access_token: TEST_TOKEN, token_type: 'bearer', expires_in: 3600 }),
+      });
+      return;
+    }
+    if (url.includes('/api/oauth/userinfo')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ name: 'Returned Guest', preferred_username: 'returned' }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+}
+
+async function chalkPixels(page) {
+  return page.evaluate(() => {
+    const canvas = document.querySelector('.pad-canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const diff = Math.abs(data[i] - 32) + Math.abs(data[i + 1] - 58) + Math.abs(data[i + 2] - 51);
+      if (diff > 36) count += 1;
+    }
+    return count;
+  });
+}
+
 function checkAuthorizeUrl(rawUrl) {
   const target = new URL(rawUrl);
   const p = target.searchParams;
@@ -233,6 +284,7 @@ const report = {
   signedInDesktop: { rounds: [], calls: [] },
   signedOut: {},
   signIn: {},
+  draftRedirect: {},
   mobile: {},
   anonymousProbe: {},
   liveSignedIn: { state: 'not-tested', reason: 'No Pollinations key is available in this VM; anonymous calls return 401.' },
@@ -469,6 +521,102 @@ try {
     assert(errors.length === 0, `signed-out console/page errors: ${errors.join(' | ')}`);
     report.signedOut.consoleErrors = errors;
     report.signedOut.ok = true;
+    await context.close();
+  }
+
+  // ------------------------------------------------------------------ 2b. Doodle + trial survive the sign-in redirect
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+    const authorized = [];
+    const exchange = { hasCode: false, hasVerifier: false };
+    await stubSignIn(context, authorized, exchange);
+    const page = await context.newPage();
+    const errors = attachErrorCollectors(page);
+    const log = { calls: [], unexpectedApi: [], requested: [] };
+    await installStubChat(page, log);
+
+    // A signed-out visitor with yesterday's progress from an earlier signed-in session:
+    // round 1 (first Doodle) is open and waiting for a drawing.
+    const progress = {
+      dayKey: DAY,
+      round: 1,
+      playerScores: [8.5, null, null, null, null],
+      verdicts: [{ score: 8.5, verdict: 'Bramble approves', why: 'A good first line.', oneTip: 'Keep it short.' }, null, null, null, null],
+      entries: ['', '', '', '', ''],
+    };
+    await page.goto(BASE, { waitUntil: 'networkidle' });
+    await page.evaluate((saved) => {
+      localStorage.clear();
+      sessionStorage.clear();
+      localStorage.setItem('brambles_parlour_daily_v1', JSON.stringify(saved));
+    }, progress);
+    await page.reload({ waitUntil: 'networkidle' });
+
+    assert((await page.locator('.mode-pill').innerText()).trim().toLowerCase() === 'doodle', 'redirect test should start on the Doodle trial');
+    const trialTitle = (await page.locator('#trial-title').innerText()).trim();
+    const trialBrief = (await page.locator('.trial-brief').innerText()).trim();
+    await page.getByRole('button', { name: 'Gaslight amber' }).click();
+    await drawOnSlate(page);
+    const caption = 'A lighthouse with opinions.';
+    await page.locator('#doodle-caption').fill(caption);
+    const before = await chalkPixels(page);
+    assert(before > 50, `slate should hold chalk before sign-in, got ${before}`);
+
+    // Handing in opens the gate and saves the drawing, caption and trial.
+    await page.locator('.btn-submit').click();
+    await page.locator('.signin-gate').waitFor({ state: 'visible', timeout: 4000 });
+    const savedDraft = await page.evaluate(() => JSON.parse(sessionStorage.getItem('app_draft_v1') ?? 'null'));
+    assert(savedDraft && String(savedDraft.doodle ?? '').startsWith('data:image/png;base64,'), 'gate should save the drawing in the draft');
+    assert(savedDraft.text === caption, 'gate should save the caption');
+    assert(savedDraft.trialTitle === trialTitle && savedDraft.trialBrief === trialBrief, 'gate should save the assignment');
+    assert(typeof savedDraft.trialId === 'string' && savedDraft.trialMode === 'doodle', 'gate should save the trial id and mode');
+    assert(log.calls.length === 0, 'the gate must not call the model');
+
+    // Sign in: go to the authorize stub, then come back with a code and the saved state.
+    await page.locator('.signin-gate').getByRole('button', { name: 'Sign in with Pollinations' }).click();
+    await page.waitForTimeout(500);
+    assert(authorized.length === 1, `expected one authorize navigation, got ${authorized.length}`);
+    const state = new URL(authorized[0]).searchParams.get('state');
+    assert(state, 'authorize URL should carry state');
+    await page.goto(`${BASE}?code=e2e-code&state=${encodeURIComponent(state)}`, { waitUntil: 'networkidle' });
+    await page.locator('.auth-chip.is-in').waitFor({ state: 'visible', timeout: 8000 });
+    assert((await page.locator('.auth-chip.is-in').innerText()).includes('Returned Guest'), 'sign-in should finish after the redirect');
+    assert(exchange.hasCode && exchange.hasVerifier, 'token exchange should send the code and PKCE verifier');
+
+    // Same trial, same caption, same drawing on the slate: no redrawing needed.
+    assert((await page.locator('#trial-title').innerText()).trim() === trialTitle, 'the same trial should come back after sign-in');
+    assert((await page.locator('.trial-brief').innerText()).trim() === trialBrief, 'the same brief should come back after sign-in');
+    assert((await page.locator('#doodle-caption').inputValue()) === caption, 'the caption should come back after sign-in');
+    await page.waitForTimeout(250);
+    const after = await chalkPixels(page);
+    assert(after > 50 && after > before * 0.5, `the drawing should come back on the slate, got ${after} chalk pixels vs ${before} before`);
+    const rawAfterReturn = await page.evaluate(() => sessionStorage.getItem('app_draft_v1'));
+    assert(rawAfterReturn !== null, 'the draft should stay until the entry is handed in');
+    const restoredShot = resolve(ARTIFACTS, 'desktop-restored-doodle.jpg');
+    await page.screenshot({ path: restoredShot, type: 'jpeg', quality: 56 });
+    report.screenshots.push({ name: 'e2e/.artifacts/desktop-restored-doodle.jpg', bytes: statSync(restoredShot).size });
+
+    // Hand it in straight away, with the restored drawing and caption.
+    await page.locator('.btn-submit').click();
+    await page.locator('.marked-wrap .marked-sheet').waitFor({ state: 'visible', timeout: 8000 });
+    assert(log.calls.length === 1 && log.calls[0].isDoodle, 'the restored doodle should be marked with one Doodle call');
+    assert(log.calls[0].imagePrefix === 'data:image/png;base64,' && log.calls[0].imageLength > 500, 'the restored drawing should reach the judge as a PNG');
+    assert(log.calls[0].promptExcerpt.includes(`Caption from the player: ${caption}`), 'the restored caption should reach the judge');
+    assert((await page.locator('.marked-doodle img').count()) === 1, 'the marked sheet should show the restored drawing');
+    const draftAfterSubmit = await page.evaluate(() => sessionStorage.getItem('app_draft_v1'));
+    assert(draftAfterSubmit === null, 'the saved draft should be cleaned up after a successful hand-in');
+    assert(errors.length === 0, `redirect console/page errors: ${errors.join(' | ')}`);
+    report.draftRedirect = {
+      trialTitle,
+      draftSaved: true,
+      drawingPixelsBefore: before,
+      drawingPixelsAfter: after,
+      restoredCaption: true,
+      markedWithoutRedraw: true,
+      draftClearedAfterSubmit: true,
+      consoleErrors: errors,
+      ok: true,
+    };
     await context.close();
   }
 
