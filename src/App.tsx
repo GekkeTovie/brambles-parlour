@@ -828,7 +828,7 @@ export default function App({ signInOutcome, signInPending }: Props) {
                       Specimen · {item.mode === 'line' ? 'One Line' : 'Doodle'} · {item.player}
                     </p>
                     <h3>{item.trialTitle}</h3>
-                    <p className="specimen-brief">{item.brief}</p>
+                    <p className="specimen-brief">{item.trialBrief}</p>
                   </div>
                   <div className="score-ring" aria-label={`${formatScore(item.score)} out of 10`}>
                     <span className="score-value">{formatScore(item.score)}</span>
