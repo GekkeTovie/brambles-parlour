@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PollinationsError } from './engine/api';
-import { beginSignIn, clearAuth, getAuth, loadDraft, saveDraft, clearDraft, type AuthSession, type SignInOutcome } from './engine/oauth';
+import { beginSignIn, clearAuth, getAuth, loadDraft, saveDraft, clearDraft, type AuthSession, type EntryDraft, type SignInOutcome } from './engine/oauth';
 import {
   GUESTS,
   ROUNDS_PER_SITTING,
@@ -17,7 +17,6 @@ import {
   appendLog,
   loadDailyProgress,
   loadLog,
-  parseDraft,
   saveDailyProgress,
   type LogEntry,
 } from './engine/storage';
@@ -95,10 +94,23 @@ export default function App({ signInOutcome, signInPending }: Props) {
   const padApiRef = useRef<DoodlePadApi | null>(null);
   const sittingRef = useRef<HTMLElement | null>(null);
   const restoredDraft = useRef(false);
+  const pendingDoodleRef = useRef<string | null>(null);
 
-  const handlePadApi = useCallback((api: DoodlePadApi | null) => {
-    padApiRef.current = api;
+  // If a saved doodle is waiting and the slate has just mounted, put it back on the canvas.
+  const restoreDoodleOnPad = useCallback((api: DoodlePadApi | null) => {
+    if (!api || !pendingDoodleRef.current) return;
+    const png = pendingDoodleRef.current;
+    pendingDoodleRef.current = null;
+    void api.restorePng(png);
   }, []);
+
+  const handlePadApi = useCallback(
+    (api: DoodlePadApi | null) => {
+      padApiRef.current = api;
+      restoreDoodleOnPad(api);
+    },
+    [restoreDoodleOnPad],
+  );
 
   const playerName = auth?.user?.name ?? auth?.user?.username ?? 'The New Guest';
   const trial = sitting.trials[round];
@@ -130,22 +142,79 @@ export default function App({ signInOutcome, signInPending }: Props) {
     });
   }, [sitting.kind, dayKey, round, scores, verdicts, input, phase, allDone]);
 
-  // Bring back the line that was typed before the OAuth round trip.
+  /** Snapshot the unfinished entry (line or caption, drawing, trial and sitting) for the sign-in round trip. */
+  function snapshotDraft(): EntryDraft | null {
+    const doodle = trial.mode === 'doodle' ? padApiRef.current?.getPng() ?? undefined : undefined;
+    if (!input.trim() && !doodle) return null;
+    return {
+      text: input,
+      round,
+      dayKey,
+      trialId: trial.id,
+      trialMode: trial.mode,
+      trialTitle: trial.title,
+      trialBrief: trial.brief,
+      ...(doodle ? { doodle } : {}),
+      sittingKind: sitting.kind,
+      ...(sitting.kind === 'free' ? { sittingSeed: sitting.seed, scores, verdicts } : {}),
+      savedAt: Date.now(),
+    };
+  }
+
+  /** Save the draft before sign-in starts, so a redirect never loses the drawing or the assignment. */
+  function keepDraft(): void {
+    const draft = snapshotDraft();
+    if (draft) saveDraft(draft);
+  }
+
+  function applyDraftEntry(draft: EntryDraft): void {
+    if (draft.text) setInput(draft.text);
+    if (draft.doodle) {
+      pendingDoodleRef.current = draft.doodle;
+      restoreDoodleOnPad(padApiRef.current);
+    }
+  }
+
+  // Bring back the drawing, caption/line and trial that were saved before the OAuth round trip.
+  // The draft stays in sessionStorage until a submission succeeds, so a second redirect keeps it too.
   useEffect(() => {
     if (restoredDraft.current || !auth) return;
-    const draft = parseDraft<{ text: string; round: number; dayKey: string }>(loadDraft());
-    if (!draft || typeof draft.text !== 'string') return;
     restoredDraft.current = true;
-    if (draft.dayKey === dayKey && draft.round === round && typeof draft.text === 'string' && draft.text.trim()) {
-      setInput(draft.text);
+    const draft = loadDraft();
+    if (!draft) return;
+
+    if (draft.sittingKind === 'free' && draft.sittingSeed?.startsWith('freeplay:')) {
+      const raw = draft.sittingSeed.slice('freeplay:'.length);
+      const trials = freeSitting(raw);
+      const targetRound = Math.min(ROUNDS_PER_SITTING - 1, draft.round);
+      const restoredScores = EMPTY_SCORES.map((_, i) => (typeof draft.scores?.[i] === 'number' ? (draft.scores[i] as number) : null));
+      const restoredVerdicts = EMPTY_VERDICTS.map((_, i) => {
+        const v = draft.verdicts?.[i];
+        return v && typeof v === 'object' && typeof v.score === 'number' && typeof v.why === 'string' ? v : null;
+      });
+      setSitting({ kind: 'free', seed: draft.sittingSeed, trials, guests: sittingGuestScores(draft.sittingSeed, trials) });
+      setRound(targetRound);
+      setScores(restoredScores);
+      setVerdicts(restoredVerdicts);
+      setLastCall(null);
+      setLastDoodle(undefined);
+      setErrorMsg('');
+      setRefusal('');
+      setPhase(restoredVerdicts[targetRound] ? 'marked' : 'input');
+      applyDraftEntry(draft);
+      return;
     }
-    clearDraft();
-  }, [auth, dayKey, round]);
+
+    if (draft.dayKey !== dayKey || draft.round !== round) return;
+    if (draft.trialId && draft.trialId !== trial.id) return;
+    applyDraftEntry(draft);
+    if (phase !== 'marked' && phase !== 'marking') setPhase('input');
+  }, [auth, dayKey, round, trial.id, phase, restoreDoodleOnPad]);
 
   async function handleSignIn() {
     setAuthNotice('');
     try {
-      if (input.trim()) saveDraft(JSON.stringify({ text: input, round, dayKey }));
+      keepDraft();
       await beginSignIn();
     } catch (error) {
       setAuthNotice(error instanceof Error ? error.message : 'Sign-in could not start. Try again.');
@@ -168,7 +237,7 @@ export default function App({ signInOutcome, signInPending }: Props) {
       return;
     }
     if (!auth) {
-      saveDraft(JSON.stringify({ text: input, round, dayKey }));
+      keepDraft();
       setPhase('gate');
       return;
     }
@@ -196,6 +265,8 @@ export default function App({ signInOutcome, signInPending }: Props) {
       setVerdicts(nextVerdicts);
       setLastCall({ promptTokens: result.usage.promptTokens, completionTokens: result.usage.completionTokens, model: result.model });
       setLastDoodle(doodleDataUrl);
+      // The entry is marked and safe on the board; the sign-in draft is no longer needed.
+      clearDraft();
       setPhase('marked');
       if (nextVerdicts.every((v) => v !== null)) {
         const finalRows = buildScoreboard({
@@ -224,7 +295,7 @@ export default function App({ signInOutcome, signInPending }: Props) {
         if (error.code === 'unauthorized') {
           clearAuth();
           setAuth(null);
-          saveDraft(JSON.stringify({ text: input, round, dayKey }));
+          keepDraft();
           setErrorMsg('Your Pollinations session has ended. Sign in again and Bramble will mark it — your work is kept.');
         } else if (error.code === 'insufficient') {
           setErrorMsg(error.message);
@@ -253,6 +324,8 @@ export default function App({ signInOutcome, signInPending }: Props) {
       setErrorMsg('');
       setRefusal('');
       setPhase('input');
+      pendingDoodleRef.current = null;
+      clearDraft();
       padApiRef.current?.clear();
       scrollToSitting();
     }
@@ -270,6 +343,8 @@ export default function App({ signInOutcome, signInPending }: Props) {
     setErrorMsg('');
     setShareNote('');
     setPhase('input');
+    pendingDoodleRef.current = null;
+    clearDraft();
     padApiRef.current?.clear();
     window.setTimeout(scrollToSitting, 30);
   }
@@ -290,6 +365,9 @@ export default function App({ signInOutcome, signInPending }: Props) {
     setErrorMsg('');
     setShareNote('');
     setPhase(done || saved.verdicts[startRound] ? 'marked' : 'input');
+    pendingDoodleRef.current = null;
+    clearDraft();
+    padApiRef.current?.clear();
     window.setTimeout(scrollToSitting, 30);
   }
 
@@ -750,7 +828,7 @@ export default function App({ signInOutcome, signInPending }: Props) {
                       Specimen · {item.mode === 'line' ? 'One Line' : 'Doodle'} · {item.player}
                     </p>
                     <h3>{item.trialTitle}</h3>
-                    <p className="specimen-brief">{item.trialBrief}</p>
+                    <p className="specimen-brief">{item.brief}</p>
                   </div>
                   <div className="score-ring" aria-label={`${formatScore(item.score)} out of 10`}>
                     <span className="score-value">{formatScore(item.score)}</span>
