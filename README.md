@@ -23,7 +23,7 @@ Bramble's Parlour is a browser-only parlour game built for Pollinations quest [#
 - **Get marked out of ten.** Bramble returns a score (halves allowed), a stamped verdict (`Bramble approves`, `Needs mustard`, `See me after supper`), a warm specific paragraph on why, and one tip for next time. The marked paper shows your entry, the score ring, the stamp, the guests' scores for that round, and the token count and list-price cost of the call.
 - **Beat the table.** The Widow Pemberton, the Colonel, the Twins, the Poet and the Dog score each trial themselves. The scoreboard updates after every round; after five trials you get a final place, a shareable result and a line from Bramble.
 - **Free play.** Finished today's sitting (or want a different one)? Start a free sitting: five fresh trials, a fresh red pen, same guests.
-- **Reload safely.** Today's sitting (scores, verdicts, current draft) is saved in `localStorage`, so a reload or a sign-in round trip keeps the board. The visitors' book keeps your last eight finished sittings on this device.
+- **Reload safely.** Today's sitting (scores, verdicts, current draft) is saved in `localStorage`, so a reload keeps the board. On a sign-in redirect the unfinished entry is kept in `sessionStorage`: the typed line or caption, the drawing (PNG), the trial it belongs to and, in Free play, the sitting seed. After sign-in the same trial, caption and drawing are back on the slate and the entry can be handed in straight away; the saved draft is cleared once a hand-in succeeds. The visitors' book keeps your last eight finished sittings on this device.
 - **See a marked specimen without signing in.** Two hand-written cards from the house album (Miss Ada Quill) show exactly what a marked line and a marked doodle look like. The specimen makes zero network calls and is clearly labelled as written by the house, not by a model.
 - **Fair play locally.** Empty lines, a blank slate, over-long entries and hateful or explicit entries are refused with a playful line and **no model call**.
 
@@ -100,7 +100,7 @@ Needs Node 20 or newer.
 npm install
 npm run dev        # http://localhost:3006
 npm run typecheck  # tsc -b --pretty false
-npm test           # vitest run (55 tests in 4 files)
+npm test           # vitest run (60 tests in 4 files)
 npm run build      # tsc -b && vite build
 npm run preview    # serves dist on http://localhost:4177
 ```
@@ -126,12 +126,12 @@ node e2e/smoke.mjs
 
 ## Tests
 
-`npm test` runs 55 unit tests in four files:
+`npm test` runs 60 unit tests in four files:
 
 - `src/engine/trials.test.ts` (17) — deck validation (40 trials, 24 line / 16 doodle, bad decks rejected), same five trials for the same UTC day, the 3+2 rhythm, free-play seeds, the Dog always scoring 2, guest ranges, scoreboard totals/ties/ranks, share text.
 - `src/engine/prompts.test.ts` (18) — stamps, score rounding and clamping, local refusal (blank, long, blank slate, hateful, ordinary cheek allowed), `parseVerdict` (numeric strings, missing fields, clamping, trimming, rejection), prompt building for One Line and Doodle (image part, caption, player name), `judgeTrial` (one call, bearer token, model, JSON mode, retry-once on a malformed mark, recovery on the second answer), cost calculation.
 - `src/engine/doodle.test.ts` (8) — three chalk colours + slate eraser, brush snapping, `hasDoodleContent` on a clean slate, stray pixels, a real mark, transparent pixels and custom thresholds, PNG data URL validation.
-- `src/engine/storage.test.ts` (12) — daily progress round-trip, ignoring another day, repairing corrupted data, log cap and malformed rows, drafts, the authorize URL (code + PKCE S256, `profile usage`, `models=text`, budget 3, 7 days, no secret).
+- `src/engine/storage.test.ts` (17) — daily progress round-trip, ignoring another day, repairing corrupted data, log cap and malformed rows, drafts, the authorize URL (code + PKCE S256, `profile usage`, `models=text`, budget 3, 7 days, no secret), and the sign-in draft: drawing, caption and trial kept across the redirect, Free play seed restored, draft cleared after a successful hand-in, non-PNG drawings dropped, and storage-less fallback.
 
 The browser smoke test (`e2e/report.json`, all green, **zero console errors and zero page errors** at both widths) proves:
 
@@ -139,6 +139,7 @@ The browser smoke test (`e2e/report.json`, all green, **zero console errors and 
 | --- | --- |
 | Signed-in desktop 1280 × 900, stubbed model replies | Landing, 5 ribbon steps, 6–row scoreboard, Dog = 2 per round / 10 total, specimen labelled and zero calls on load; empty line and hateful line refused with zero calls; **five full trials** — three One Line and two Doodle — each sending one authenticated call to `openai/gpt-5.4-nano` in JSON mode; the doodle drawn with real mouse strokes on the slate and sent as a `data:image/png;base64,` image part; marked sheets with score, stamp, why, tip, guest scores; total 36/50 with share text `36/50 (8.5-7-6-9-5.5)`; visitors' book entry; reload keeps the board and makes no new calls; Free play resets; going back restores today's sitting. |
 | Signed-out visitor | Specimen cards visible with zero API calls; handing in a line opens the sign-in gate, makes zero API calls and saves the draft in `sessionStorage`; Sign in navigates to `enter.pollinations.ai/authorize` with `response_type=code`, `code_challenge_method=S256` (43-char challenge), `state`, `scope=profile usage`, `models=text`, `budget=3`, `expiry=7`, `redirect_uri` = app URL and no `sk_` secret. |
+| Sign-in redirect keeps the work | Signed out on a Doodle trial, a drawing and caption are made and handed in; the gate saves the PNG drawing, caption, trial id/title/brief in `sessionStorage`. Sign in goes to the authorize stub, then returns with `?code=…&state=…` (stubbed token exchange and userinfo). The same trial, caption and chalk pixels are back on the slate; the entry is handed in without redrawing and reaches the judge as a PNG with the caption; the saved draft is `null` after the successful mark. |
 | Mobile 390 × 844 | Signed out: landing and specimen render without horizontal overflow, main controls are at least 36 px tall, the gate appears after handing in a line. Signed in (stubbed): a One Line and a Doodle are marked and render without overflow. |
 | Anonymous probe | A fresh anonymous chat call from the browser answers **HTTP 401** (“A valid API key is required”), which is why live marking requires Pollinations Pay sign-in. |
 
@@ -146,9 +147,9 @@ Screenshots in `docs/screenshots/`: `desktop.jpg`, `desktop-hero.jpg`, `desktop-
 
 ## Development status
 
-Checked and green on 2026-12-23 in this workspace:
+Checked and green on 2026-12-23 in this workspace, and the sign-in draft round re-checked on 2026-12-29:
 
-- `npm run typecheck` clean; `npm test` 55/55; `npm run build` succeeds; `e2e/smoke.mjs` exits 0 with zero console or page errors.
+- `npm run typecheck` clean; `npm test` 60/60; `npm run build` succeeds; `e2e/smoke.mjs` exits 0 with zero console or page errors.
 - All browser checks above were run against **intercepted model replies** shaped like real Pollinations responses. The drawing → PNG → request body path is real; the marking replies are stubs.
 
 Not verified yet (stated plainly):
