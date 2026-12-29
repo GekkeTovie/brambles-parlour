@@ -15,6 +15,8 @@ export interface DoodlePadApi {
   getPng: () => string | null;
   hasContent: () => boolean;
   clear: () => void;
+  /** Put a saved PNG data URL back on the slate (used after the sign-in redirect). */
+  restorePng: (dataUrl: string) => Promise<boolean>;
 }
 
 interface Props {
@@ -80,6 +82,27 @@ export function DoodlePad({ disabled = false, onApi }: Props) {
         undoRef.current = [];
         setCanUndo(false);
         setStrokes(0);
+      },
+      restorePng: async (dataUrl: string) => {
+        if (!dataUrl.startsWith('data:image/png;base64,')) return false;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return false;
+        try {
+          const image = new Image();
+          await new Promise<void>((resolve, reject) => {
+            image.onload = () => resolve();
+            image.onerror = () => reject(new Error('The saved slate could not be loaded.'));
+            image.src = dataUrl;
+          });
+          paintBoard();
+          ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+          undoRef.current = [];
+          setCanUndo(false);
+          setStrokes(1);
+          return true;
+        } catch {
+          return false;
+        }
       },
     };
     onApi(api);

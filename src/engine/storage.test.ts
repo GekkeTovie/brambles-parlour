@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   DAILY_KEY,
   LOG_KEY,
@@ -12,7 +12,8 @@ import {
   saveDailyProgress,
   type LogEntry,
 } from './storage';
-import { buildAuthorizeUrl } from './oauth';
+import { DRAFT_KEY, buildAuthorizeUrl, cleanDraft, clearDraft, loadDraft, saveDraft, type EntryDraft } from './oauth';
+import { freeSitting } from './trials';
 
 class MemoryStore implements Storage {
   private map = new Map<string, string>();
@@ -140,6 +141,96 @@ describe('draft parsing', () => {
     expect(parseDraft<{ text: string }>(JSON.stringify({ text: 'hello' }))).toEqual({ text: 'hello' });
     expect(parseDraft(null)).toBeNull();
     expect(parseDraft('nope')).toBeNull();
+  });
+});
+
+function fakeSessionWindow(): MemoryStore {
+  const store = new MemoryStore();
+  (globalThis as unknown as { window?: unknown }).window = { sessionStorage: store };
+  return store;
+}
+
+afterEach(() => {
+  delete (globalThis as unknown as { window?: unknown }).window;
+});
+
+const PNG_SAMPLE = `data:image/png;base64,${'A'.repeat(240)}`;
+
+function doodleDraft(overrides: Partial<EntryDraft> = {}): EntryDraft {
+  return {
+    text: 'It has been on since Tuesday.',
+    round: 1,
+    dayKey: '2026-12-29',
+    trialId: 'doodle-1',
+    trialMode: 'doodle',
+    trialTitle: 'Draw a lighthouse with opinions',
+    trialBrief: 'A beacon that judges the boats.',
+    doodle: PNG_SAMPLE,
+    sittingKind: 'daily',
+    savedAt: 1_800_000_000_000,
+    ...overrides,
+  };
+}
+
+describe('sign-in draft', () => {
+  it('keeps the drawing, caption and trial across the login redirect', () => {
+    const store = fakeSessionWindow();
+    const draft = doodleDraft();
+    saveDraft(draft);
+    const raw = store.getItem(DRAFT_KEY);
+    expect(raw).toContain('data:image/png;base64,');
+    expect(raw).toContain('Draw a lighthouse with opinions');
+    expect(loadDraft()).toEqual(draft);
+  });
+
+  it('keeps a Free play sitting seed so the same assignment comes back', () => {
+    fakeSessionWindow();
+    const trials = freeSitting('abc123');
+    const seed = 'freeplay:abc123';
+    const chosen = trials[1];
+    const draft = doodleDraft({
+      round: 1,
+      trialId: chosen.id,
+      trialMode: chosen.mode,
+      trialTitle: chosen.title,
+      trialBrief: chosen.brief,
+      sittingKind: 'free',
+      sittingSeed: seed,
+      scores: [7, null, null, null, null],
+      verdicts: [{ score: 7, verdict: 'Needs mustard', why: 'Tidy.', oneTip: 'Be bolder.' }, null, null, null, null],
+    });
+    saveDraft(draft);
+    const restored = loadDraft();
+    expect(restored).toEqual(draft);
+    const rebuilt = freeSitting((restored?.sittingSeed ?? '').slice('freeplay:'.length));
+    expect(rebuilt[restored?.round ?? 0]).toEqual(chosen);
+  });
+
+  it('clears the draft after a successful hand-in', () => {
+    const store = fakeSessionWindow();
+    saveDraft(doodleDraft());
+    expect(loadDraft()).not.toBeNull();
+    clearDraft();
+    expect(loadDraft()).toBeNull();
+    expect(store.getItem(DRAFT_KEY)).toBeNull();
+    expect(() => clearDraft()).not.toThrow();
+  });
+
+  it('drops a drawing that is not a PNG data URL and rejects unusable drafts', () => {
+    fakeSessionWindow();
+    const cleaned = cleanDraft(doodleDraft({ doodle: 'data:image/jpeg;base64,' + 'A'.repeat(240) }));
+    expect(cleaned).not.toBeNull();
+    expect(cleaned?.doodle).toBeUndefined();
+    expect(cleanDraft({ text: '', round: 1, dayKey: '2026-12-29' })).toBeNull();
+    expect(cleanDraft({ text: 'hi', round: 9, dayKey: '2026-12-29' })).toBeNull();
+    expect(cleanDraft({ text: 'hi', round: 0, dayKey: 'today' })).toBeNull();
+    expect(loadDraft()).toBeNull();
+  });
+
+  it('does nothing when sessionStorage is unavailable', () => {
+    expect(() => saveDraft(doodleDraft())).not.toThrow();
+    expect(loadDraft()).toBeNull();
+    expect(() => clearDraft()).not.toThrow();
   });
 });
 
