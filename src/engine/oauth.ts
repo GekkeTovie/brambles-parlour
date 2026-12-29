@@ -1,8 +1,9 @@
 import { ENTER_BASE } from './api';
+import type { Verdict } from './prompts';
 
 const AUTH_KEY = 'app_auth_v1';
 const PENDING_KEY = 'app_oauth_pending_v1';
-const DRAFT_KEY = 'app_draft_v1';
+export const DRAFT_KEY = 'app_draft_v1';
 const EXPIRY_SKEW_MS = 30_000;
 
 export interface AuthUser {
@@ -272,21 +273,93 @@ export function clearAuth(): void {
   }
 }
 
-/** Keep the player's text across the OAuth redirect. The draft is not tied to money or identity. */
-export function saveDraft(text: string): void {
+/**
+ * The player's unfinished entry, kept in sessionStorage across the OAuth redirect.
+ * It holds the typed line or caption, the doodle (PNG data URL), the trial it belongs to
+ * and, for Free play, the sitting seed so the same assignment comes back.
+ * The draft is not tied to money or identity and never leaves this tab.
+ */
+export interface EntryDraft {
+  text: string;
+  round: number;
+  dayKey: string;
+  trialId?: string;
+  trialMode?: 'line' | 'doodle';
+  trialTitle?: string;
+  trialBrief?: string;
+  /** PNG data URL of the doodle on the slate, so the drawing survives the redirect. */
+  doodle?: string;
+  sittingKind?: 'daily' | 'free';
+  sittingSeed?: string;
+  scores?: Array<number | null>;
+  verdicts?: Array<Verdict | null>;
+  savedAt?: number;
+}
+
+/** A doodle draft is a PNG data URL of sensible size, same rule as a doodle sent to the model. */
+export const MAX_DRAFT_DOODLE_CHARS = 3_500_000;
+
+function isDraftDoodle(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.startsWith('data:image/png;base64,') &&
+    value.length > 120 &&
+    value.length < MAX_DRAFT_DOODLE_CHARS
+  );
+}
+
+function cleanScores(value: unknown): Array<number | null> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.slice(0, 5).map((item) => (typeof item === 'number' && Number.isFinite(item) ? item : null));
+}
+
+function cleanVerdicts(value: unknown): Array<Verdict | null> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.slice(0, 5).map((item) => {
+    if (!item || typeof item !== 'object') return null;
+    const v = item as Record<string, unknown>;
+    return typeof v.score === 'number' && typeof v.why === 'string' && typeof v.verdict === 'string' ? (item as Verdict) : null;
+  });
+}
+
+/** Rebuild a clean draft from untrusted sessionStorage JSON. Returns null when it is not usable. */
+export function cleanDraft(value: unknown): EntryDraft | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.dayKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.dayKey)) return null;
+  if (typeof raw.round !== 'number' || !Number.isInteger(raw.round) || raw.round < 0 || raw.round > 4) return null;
+  const text = typeof raw.text === 'string' ? raw.text : '';
+  const doodle = isDraftDoodle(raw.doodle) ? raw.doodle : undefined;
+  if (!text.trim() && !doodle) return null;
+  const draft: EntryDraft = { text, round: raw.round, dayKey: raw.dayKey };
+  if (typeof raw.trialId === 'string') draft.trialId = raw.trialId;
+  if (raw.trialMode === 'line' || raw.trialMode === 'doodle') draft.trialMode = raw.trialMode;
+  if (typeof raw.trialTitle === 'string') draft.trialTitle = raw.trialTitle;
+  if (typeof raw.trialBrief === 'string') draft.trialBrief = raw.trialBrief;
+  if (doodle) draft.doodle = doodle;
+  if (raw.sittingKind === 'daily' || raw.sittingKind === 'free') draft.sittingKind = raw.sittingKind;
+  if (typeof raw.sittingSeed === 'string' && raw.sittingSeed.length < 200) draft.sittingSeed = raw.sittingSeed;
+  const scores = cleanScores(raw.scores);
+  if (scores) draft.scores = scores;
+  const verdicts = cleanVerdicts(raw.verdicts);
+  if (verdicts) draft.verdicts = verdicts;
+  if (typeof raw.savedAt === 'number' && Number.isFinite(raw.savedAt)) draft.savedAt = raw.savedAt;
+  return draft;
+}
+
+/** Keep the player's unfinished entry across the OAuth redirect. */
+export function saveDraft(draft: EntryDraft): void {
   try {
-    storage('session')?.setItem(DRAFT_KEY, text);
+    const session = storage('session');
+    const clean = cleanDraft(draft);
+    if (session && clean) session.setItem(DRAFT_KEY, JSON.stringify(clean));
   } catch {
-    // A lost draft is not fatal; the player can retype.
+    // A full sessionStorage must never stop sign-in; the player can redraw if the draft did not fit.
   }
 }
 
-export function loadDraft(): string | null {
-  try {
-    return storage('session')?.getItem(DRAFT_KEY) ?? null;
-  } catch {
-    return null;
-  }
+export function loadDraft(): EntryDraft | null {
+  return cleanDraft(readJson<unknown>(storage('session'), DRAFT_KEY));
 }
 
 export function clearDraft(): void {
